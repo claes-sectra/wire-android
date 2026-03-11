@@ -57,4 +57,4 @@ jobs:
       - name: Remove Failure Label
         if: success()
         run: |
-          gh pr edit "${HEAD}" --remove-label "${CUSTOM_PR_LABEL}"
+          gh pr edit "${HEAD}" --remove-label "${CUSTOM_PR_LABEL}" || true
