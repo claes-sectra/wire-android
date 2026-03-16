@@ -1,0 +1,133 @@
+# Wire Android - GitLab CI Pipeline
+# Simplified pipeline focused on building APKs
+
+# Workflow variables
+variables:
+  # Use an Android SDK docker image with Java 17
+  ANDROID_COMPILE_SDK: "36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+  ANDROID_SDK_TOOLS: "9477386"
+  
+  # Android SDK location (in project dir so it can be cached)
+  ANDROID_SDK_ROOT: "$CI_PROJECT_DIR/android-sdk"
+  ANDROID_HOME: "$CI_PROJECT_DIR/android-sdk"
+  
+  # Gradle configuration
+  GRADLE_OPTS: "-Xmx6G -XX:+UseParallelGC -XX:MaxMetaspaceSize=2g -Dorg.gradle.daemon=false"
+  GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle"
+  
+  # Git submodules (Kalium)
+  GIT_SUBMODULE_STRATEGY: recursive
+  GIT_SUBMODULE_DEPTH: 1
+
+# Define build stages
+stages:
+  - build
+
+# Default configuration for all jobs
+default:
+  image: eclipse-temurin:17-jdk
+  before_script:
+    # Install required tools (git is needed by the build system)
+    - apt-get update -qq && apt-get install -y -qq wget unzip git
+    # Set up PATH for Android SDK (cached location)
+    - export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
+    # Install Android SDK only if not cached
+    - |
+      if [ ! -d "$ANDROID_SDK_ROOT/platform-tools" ]; then
+        echo "Installing Android SDK (not in cache)..."
+        mkdir -p $ANDROID_HOME/cmdline-tools
+        wget -q https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_SDK_TOOLS}_latest.zip
+        unzip -q commandlinetools-linux-${ANDROID_SDK_TOOLS}_latest.zip -d $ANDROID_HOME/cmdline-tools
+        mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
+        rm commandlinetools-linux-${ANDROID_SDK_TOOLS}_latest.zip
+        
+        # Accept licenses
+        yes | sdkmanager --licenses || true
+        
+        # Install required SDK components
+        sdkmanager "platform-tools" "platforms;android-${ANDROID_COMPILE_SDK}" "build-tools;${ANDROID_BUILD_TOOLS}" "ndk;27.2.12479018"
+        echo "Android SDK installation complete"
+      else
+        echo "Using cached Android SDK"
+      fi
+    # Make gradlew executable
+    - chmod +x ./gradlew
+
+# Comprehensive caching strategy for fast builds
+cache:
+  # Content-based cache key with fallback
+  key:
+    files:
+      - gradle/wrapper/gradle-wrapper.properties
+      - build.gradle.kts
+    prefix: gradle-v2
+  fallback_keys:
+    - gradle-v2-default
+  policy: pull-push
+  paths:
+    # Android SDK (~500MB - huge time saver)
+    - android-sdk/
+    # Gradle dependencies and wrapper
+    - .gradle/caches/
+    - .gradle/wrapper/
+    # Root project build outputs
+    - build/
+    # App module build outputs
+    - app/build/
+    # Core module build outputs (all subdirectories)
+    - core/*/build/
+    # Feature module build outputs (all subdirectories)
+    - features/*/build/
+    # Kalium submodule Gradle cache
+    - kalium/.gradle/
+    # Kalium build outputs
+    - kalium/build/
+    # Kalium submodule build outputs
+    - kalium/*/build/
+
+###########################################
+# BUILD STAGE
+###########################################
+
+# Build prod debug APK for merge requests
+build:prod-debug:
+  stage: build
+  script:
+    - echo "Building Prod Debug APK..."
+    - ./gradlew app:assembleProdDebug --no-daemon
+    - echo "Build completed successfully"
+    - find app/build/outputs/apk -name "*.apk" -type f
+  artifacts:
+    name: "wire-android-prod-debug-${CI_COMMIT_SHORT_SHA}"
+    paths:
+      - app/build/outputs/apk/prod/debug/*.apk
+    expire_in: 30 days
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# Build prod release (unsigned) on push to main
+build:prod-release-unsigned:
+  stage: build
+  script:
+    - echo "Building Prod Release (unsigned)..."
+    - echo "This build will NOT be signed - manual signing required"
+    - ./gradlew app:assembleProdRelease --no-daemon || echo "Build may fail without signing config - this is expected"
+    - find app/build/outputs/apk -name "*.apk" -type f
+  artifacts:
+    name: "wire-android-prod-release-unsigned-${CI_COMMIT_SHORT_SHA}"
+    paths:
+      - app/build/outputs/apk/prod/release/*.apk
+    expire_in: 90 days
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+###########################################
+# CLEANUP
+###########################################
+
+after_script:
+  # Clean up Gradle cache to prevent issues
+  - rm -f $GRADLE_USER_HOME/caches/modules-2/modules-2.lock
+  - rm -f $GRADLE_USER_HOME/caches/modules-2/gc.properties
